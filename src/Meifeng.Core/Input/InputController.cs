@@ -37,6 +37,8 @@ public sealed class InputController
 
     // 当前编码区文字（marked text）
     private string _marked = "";
+    // 四码打满且无候选时，Rime 不再收字母；多出来的英文攒在这里，标点时一并上屏
+    private string _unmatchedOverflow = "";
 
     // 当前候选页点击时对应的动作
     private Func<int, bool>? _onCandidateClick;
@@ -287,7 +289,7 @@ public sealed class InputController
             !key.Has(KeyMods.Control) && !key.Has(KeyMods.Alt) && !key.Has(KeyMods.Win) &&
             _engine.Snapshot(peekOnly: true)?.IsComposing == true)
         {
-            _engine.ClearComposition();
+            AbandonComposition();
             ClearPunctuation();
             _ui.HideCandidates();
             ClearMarkedText();
@@ -296,7 +298,13 @@ public sealed class InputController
             return true;
         }
 
-        // 标点在输入法里处理。编码过程中仍交给 Rime，避免打断翻页和选词
+        if (key.Vk == Vk.Back && _unmatchedOverflow.Length > 0)
+        {
+            _unmatchedOverflow = _unmatchedOverflow[..^1];
+            return ConsumeRimeUpdate();
+        }
+
+        // 标点在输入法里处理。有候选时交给 Rime；无候选时先顶英文上屏再出标点
         if (!_asciiMode && HandlePunctuationKey(key) is { } punctHandled) return punctHandled;
 
         // 预置候选不在 Rime 菜单里，选词 / 翻页键需自行处理
@@ -325,12 +333,14 @@ public sealed class InputController
             passToClient = true;
             return false;
         }
+        var letter = key.FirstChar is char chLetter && IsLetter(chLetter)
+            ? char.ToLowerInvariant(chLetter)
+            : (char?)null;
+        var beforeRaw = letter != null ? _engine.RawInput() : "";
         var handled = _engine.ProcessKey(mapped.Value.KeyCode, mapped.Value.Modifiers);
-        if (handled)
-        {
-            ApplyFourCodePolicies();
-            return ConsumeRimeUpdate();
-        }
+        if (handled) ApplyFourCodePolicies();
+        if (letter != null) AbsorbRejectedLetter(letter.Value, beforeRaw);
+        if (handled || _unmatchedOverflow.Length > 0) return ConsumeRimeUpdate();
         if (_engine.Snapshot(peekOnly: true)?.IsComposing == true) return true;
         passToClient = true;
         return false;
@@ -440,11 +450,12 @@ public sealed class InputController
         };
     }
 
-    // 未组字时拦截标点。返回 null 表示这颗键继续交给 Rime
+    // 拦截标点。组字且无候选时先顶编码上屏再出标点；有候选时返回 null，继续交给 Rime
     private bool? HandlePunctuationKey(KeyEvent key)
     {
         if (key.Has(KeyMods.Control) || key.Has(KeyMods.Alt)) return null;
-        var composing = _engine.Snapshot(peekOnly: true)?.IsComposing == true;
+        var snap = _engine.Snapshot(peekOnly: true);
+        var composing = snap?.IsComposing == true;
         var ch = string.IsNullOrEmpty(key.Ch) ? null : key.Ch;
 
         if (_punctSymbols.Length > 0)
@@ -465,7 +476,18 @@ public sealed class InputController
             return null;
         }
 
-        if (composing || ch == null || PunctuationPrefs.ItemFor(ch) is not { } item) return null;
+        if (ch == null || PunctuationPrefs.ItemFor(ch) is not { } item) return null;
+        if (composing)
+        {
+            var preedit = snap?.Preedit ?? "";
+            var hasSpecial = DateTimeCandidates.CandidatesFor(preedit) != null;
+            if (hasSpecial || (snap?.Candidates.Count ?? 0) > 0) return null;
+            CommitRawComposition();
+        }
+        else if (_unmatchedOverflow.Length > 0)
+        {
+            CommitRawComposition();
+        }
         ApplyPunctuation(item);
         return true;
     }
@@ -611,9 +633,69 @@ public sealed class InputController
     private void CommitSpecial(string text)
     {
         InsertText(text);
-        _engine.ClearComposition();
+        AbandonComposition();
         _ui.HideCandidates();
         ClearMarkedText();
+        _specialPreedit = "";
+        _specialPage = 0;
+    }
+
+    private void AbandonComposition()
+    {
+        _unmatchedOverflow = "";
+        if (_engine.Started) _engine.ClearComposition();
+    }
+
+    private bool IsUnmatched(RimeSnapshot snap)
+    {
+        if (!snap.IsComposing) return false;
+        if (DateTimeCandidates.CandidatesFor(snap.Preedit ?? "") != null) return false;
+        return snap.Candidates.Count == 0;
+    }
+
+    private string DisplayPreedit(RimeSnapshot? snap)
+    {
+        var preedit = snap?.Preedit ?? "";
+        if (_unmatchedOverflow.Length == 0) return preedit;
+        var typed = _engine.RawInput();
+        var code = typed.Length == 0 ? preedit : typed;
+        return code + _unmatchedOverflow;
+    }
+
+    private void AbsorbRejectedLetter(char letter, string beforeRaw)
+    {
+        var after = _engine.RawInput();
+        if (after != beforeRaw)
+        {
+            var snap = _engine.Snapshot(peekOnly: true);
+            if (snap == null || !IsUnmatched(snap)) _unmatchedOverflow = "";
+            return;
+        }
+        var current = _engine.Snapshot(peekOnly: true);
+        if (current != null && IsUnmatched(current)) _unmatchedOverflow += letter;
+    }
+
+    /// 把当前编码（英文）和四码之后多出来的字母直接上屏并清空组字
+    private void CommitRawComposition()
+    {
+        var overflow = _unmatchedOverflow;
+        _unmatchedOverflow = "";
+        var snap = _engine.Snapshot(peekOnly: true);
+        var composing = snap?.IsComposing == true;
+        if (!composing && overflow.Length == 0) return;
+        var raw = "";
+        if (composing)
+        {
+            var preedit = snap?.Preedit ?? "";
+            var typed = _engine.RawInput();
+            var code = typed.Length == 0 ? preedit : typed;
+            raw = new string(code.Where(char.IsLetterOrDigit).ToArray());
+        }
+        var combined = raw + overflow;
+        if (combined.Length > 0) InsertText(combined);
+        if (_engine.Started) _engine.ClearComposition();
+        ClearMarkedText();
+        _ui.HideCandidates();
         _specialPreedit = "";
         _specialPage = 0;
     }
@@ -635,7 +717,7 @@ public sealed class InputController
         if (DateTimeCandidates.CandidatesFor(preedit) != null) return;
         if (clear && snap.Candidates.Count == 0)
         {
-            _engine.ClearComposition();
+            AbandonComposition();
             return;
         }
         if (!unique || _engine.CandidateCountUpTo(2) != 1) return;
@@ -659,19 +741,27 @@ public sealed class InputController
     {
         var snap = _engine.Snapshot();
         if (snap == null) return true;
+        if (snap.Candidates.Count > 0) _unmatchedOverflow = "";
         if (!string.IsNullOrEmpty(snap.CommitText))
         {
-            InsertText(snap.CommitText);
+            InsertText(snap.CommitText + _unmatchedOverflow);
+            _unmatchedOverflow = "";
             ClearMarkedText();
         }
-        var preedit = snap.Preedit ?? "";
-        var special = DateTimeCandidates.CandidatesFor(preedit);
+        else if (!snap.IsComposing && _unmatchedOverflow.Length > 0)
+        {
+            InsertText(_unmatchedOverflow);
+            _unmatchedOverflow = "";
+            ClearMarkedText();
+        }
+        var preedit = DisplayPreedit(snap);
+        var special = DateTimeCandidates.CandidatesFor(snap.Preedit ?? "");
         var texts = special ?? snap.Candidates.Select(c => c.Text).ToList();
         var comments = special == null ? snap.Candidates.Select(c => c.Comment ?? "").ToList() : [];
-        if (snap.IsComposing || texts.Count > 0)
+        if (snap.IsComposing || texts.Count > 0 || _unmatchedOverflow.Length > 0)
         {
             SetMarkedText(preedit);
-            ShowCandidates(texts, comments, preedit);
+            ShowCandidates(texts, comments, snap.Preedit ?? "");
         }
         else
         {
@@ -911,12 +1001,14 @@ public sealed class InputController
             {
                 InsertText(snap.CommitText);
             }
-            else if (forceCommitRaw && !string.IsNullOrEmpty(snap.Preedit))
+            else if (forceCommitRaw && (!string.IsNullOrEmpty(snap.Preedit) || _unmatchedOverflow.Length > 0))
             {
-                var raw = new string(snap.Preedit.Where(char.IsLetterOrDigit).ToArray());
-                if (raw.Length > 0) InsertText(raw);
+                var raw = new string((snap.Preedit ?? "").Where(char.IsLetterOrDigit).ToArray());
+                var combined = raw + _unmatchedOverflow;
+                if (combined.Length > 0) InsertText(combined);
             }
         }
+        _unmatchedOverflow = "";
         _engine.ClearComposition();
         _onCandidateClick = null;
     }
