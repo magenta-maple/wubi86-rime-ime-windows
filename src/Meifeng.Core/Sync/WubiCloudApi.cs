@@ -30,6 +30,18 @@ public static class WubiCloudApi
     // 扩展词库词条
     public sealed record ExtraWordItem(int? Id, string Code, string Word, int Weight, string? Comment, int CategoryId, string CategoryName);
 
+    // GET user/sessions 的一条登录设备
+    public sealed record DeviceSession(
+        int Id,
+        string Client,
+        string DeviceName,
+        string Ip,
+        bool LongLived,
+        string CreatedAt,
+        string LastUsedAt,
+        string ExpiresAt,
+        bool Current);
+
     private static async Task<JsonObject?> FetchPublicSystemConfigAsync(string? baseUrl = null)
     {
         lock (PublicConfigCacheLock)
@@ -66,11 +78,18 @@ public static class WubiCloudApi
         return n > 0 ? n : fallback;
     }
 
-    // POST user/login，成功后写入本地账号
-    public static async Task<WubiCloudUserInfo> LoginAsync(string email, string password, string? baseUrl = null)
+    // POST user/login，成功后写入本地账号。longLived 为 true 时签发不过期凭证（改密失效）
+    public static async Task<WubiCloudUserInfo> LoginAsync(string email, string password, string? baseUrl = null, bool longLived = true)
     {
         var root = baseUrl ?? WubiCloudConfig.BaseUrl;
-        var body = new JsonObject { ["email"] = email, ["password"] = password };
+        var body = new JsonObject
+        {
+            ["email"] = email,
+            ["password"] = password,
+            ["long_lived"] = longLived,
+            ["client"] = "wubi86-windows",
+            ["device_name"] = Environment.MachineName
+        };
         var data = await SendAsync(HttpMethod.Post, MakeUrl(root, "user/login"), body, null);
         if (!Success(data) || data["data"] is not JsonObject login || Str(login["token"]) is not { Length: > 0 } token)
         {
@@ -80,6 +99,44 @@ public static class WubiCloudApi
         WubiCloudConfig.BaseUrl = root;
         WubiCloudConfig.UserInfo = info;
         return info;
+    }
+
+    // GET user/sessions，data.list
+    public static async Task<List<DeviceSession>> ListSessionsAsync()
+    {
+        var user = RequireUser();
+        var data = await SendAsync(HttpMethod.Get, MakeUrl(WubiCloudConfig.BaseUrl, "user/sessions"), null, user);
+        if (!Success(data)) throw new WubiCloudException(Str(data["message"]) ?? "获取登录设备失败");
+        var list = new List<DeviceSession>();
+        if (data["data"] is not JsonObject payload || payload["list"] is not JsonArray arr) return list;
+        foreach (var node in arr)
+        {
+            if (node is not JsonObject o) continue;
+            var id = Int(o["id"]);
+            if (id <= 0) continue;
+            list.Add(new DeviceSession(
+                id,
+                Str(o["client"]) ?? "",
+                Str(o["device_name"]) ?? "",
+                Str(o["ip"]) ?? "",
+                Bool(o["long_lived"]),
+                Str(o["created_at"]) ?? "",
+                Str(o["last_used_at"]) ?? "",
+                Str(o["expires_at"]) ?? "",
+                Bool(o["current"])));
+        }
+        return list;
+    }
+
+    // DELETE user/sessions，body {id}
+    public static async Task<string> RevokeSessionAsync(int id)
+    {
+        if (id <= 0) throw new WubiCloudException("参数错误：id");
+        var user = RequireUser();
+        var body = new JsonObject { ["id"] = id };
+        var data = await SendAsync(HttpMethod.Delete, MakeUrl(WubiCloudConfig.BaseUrl, "user/sessions"), body, user);
+        if (!Success(data)) throw new WubiCloudException(Str(data["message"]) ?? "退出登录失败");
+        return Str(data["message"]) ?? "已退出该设备";
     }
 
     // GET wubi/dict/meta。没有备份时返回 null
@@ -246,6 +303,20 @@ public static class WubiCloudApi
     }
 
     private static bool Success(JsonObject o) => o["success"] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+
+    private static bool Bool(JsonNode? n)
+    {
+        if (n is not JsonValue v) return false;
+        if (v.TryGetValue<bool>(out var b)) return b;
+        if (v.TryGetValue<int>(out var i)) return i != 0;
+        if (v.TryGetValue<long>(out var l)) return l != 0;
+        if (v.TryGetValue<string>(out var s))
+        {
+            s = s.Trim();
+            return s == "1" || s.Equals("true", StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
+    }
 
     private static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 

@@ -33,6 +33,8 @@ public static class WubiCloudConfig
         [JsonPropertyName("user")] public WubiCloudUserInfo? User { get; set; }
         [JsonPropertyName("lastSyncAt")] public double LastSyncAt { get; set; }
         [JsonPropertyName("lastExtraPullAt")] public double LastExtraPullAt { get; set; }
+        // 登录时是否申请长期凭证。缺省为 true，兼容旧的 cloud.json
+        [JsonPropertyName("longLived")] public bool LongLived { get; set; } = true;
     }
 
     // 管理后台根地址（由 API base 推导，用于注册申请等页面）
@@ -75,6 +77,13 @@ public static class WubiCloudConfig
     }
 
     public static bool IsLoggedIn => UserInfo?.IsLoggedIn == true;
+
+    // 下次登录是否申请长期凭证（直到修改密码前保持登录）
+    public static bool LongLivedLogin
+    {
+        get => Load().LongLived;
+        set => Update(s => s.LongLived = value);
+    }
 
     public static DateTimeOffset? LastSyncAt
     {
