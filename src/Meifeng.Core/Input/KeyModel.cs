@@ -67,6 +67,9 @@ public interface IImeUi
     // 文本服务回报的光标矩形（屏幕物理像素），候选窗据此定位
     void SetCaret(int x, int y, int width, int height);
 
+    // 宿主窗口 Band（开始菜单 / 搜索等 >1）：候选改由 TSF 进程内贴图
+    void SetClientHostBand(long client, int band);
+
     void ShowCandidates(CandidatePage page);
     void HideCandidates();
     // 模式提示：大写锁定优先于中英

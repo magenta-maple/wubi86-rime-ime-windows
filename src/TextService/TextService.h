@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Globals.h"
+#include "HostCandidate.h"
 #include "PipeClient.h"
 
 #include <string>
@@ -153,6 +154,7 @@ private:
     LangBarButton* langBar_ = nullptr;
     HWND window_ = nullptr;
     PipeClient pipe_;
+    HostCandidate hostCandidate_;
     long long clientKey_ = 0;
     bool focused_ = false;
     bool asciiMode_ = false;

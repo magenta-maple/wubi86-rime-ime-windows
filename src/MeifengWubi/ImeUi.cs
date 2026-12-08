@@ -16,6 +16,8 @@ internal sealed class ImeUi : IImeUi, IDisposable
     private int _modeHintEpoch;
     private volatile bool _deleteOpen;
     private volatile bool _rankOpen;
+    // 各文本服务实例上报的窗口 Band；>1 时走宿主共享内存候选
+    private readonly Dictionary<long, int> _hostBands = new();
 
     // 构造后再接上控制器（两者互相引用）
     public InputController? Controller { get; set; }
@@ -63,10 +65,23 @@ internal sealed class ImeUi : IImeUi, IDisposable
         });
     }
 
+    public void SetClientHostBand(long client, int band) => Post(() =>
+    {
+        _hostBands[client] = band;
+        // 尽早建好带 ACL 的共享内存，让 SearchHost 里的 DLL 能 Open 到
+        if (band > 1 && client != 0)
+        {
+            try { HostRenderBridge.EnsureClient(client); }
+            catch (Exception ex) { Meifeng.Core.Log.Write($"host-render ensure failed: {ex.Message}"); }
+        }
+        SyncHostRender();
+    });
+
     public void ShowCandidates(CandidatePage page) => Post(() =>
     {
         ++_modeHintEpoch;
         _modeHint?.Hide();
+        SyncHostRender();
         _candidates?.SetCaret(_caret);
         _candidates?.Show(page);
         CandidatePopupChanged?.Invoke(_candidates?.Visible == true);
@@ -75,8 +90,23 @@ internal sealed class ImeUi : IImeUi, IDisposable
     public void HideCandidates() => Post(() =>
     {
         _candidates?.Hide();
+        HostRenderBridge.Hide();
         CandidatePopupChanged?.Invoke(false);
     });
+
+    // 按当前活动客户端决定是否把位图交给 TSF DLL
+    private void SyncHostRender()
+    {
+        var client = Controller?.ActiveClient ?? 0;
+        var band = client != 0 && _hostBands.TryGetValue(client, out var b) ? b : 0;
+        var enable = band > 1;
+        HostRenderBridge.Enabled = enable;
+        if (enable && client != 0)
+        {
+            try { HostRenderBridge.EnsureClient(client); }
+            catch (Exception ex) { Meifeng.Core.Log.Write($"host-render ensure failed: {ex.Message}"); }
+        }
+    }
 
     public void ShowModeHint(bool asciiMode, bool capsLock) => Post(() =>
     {
@@ -168,6 +198,7 @@ internal sealed class ImeUi : IImeUi, IDisposable
         {
             _candidates?.Dispose();
             _modeHint?.Dispose();
+            HostRenderBridge.Dispose();
         });
     }
 }

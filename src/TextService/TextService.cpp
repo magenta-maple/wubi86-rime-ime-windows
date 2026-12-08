@@ -155,6 +155,8 @@ bool NormalizeCaretRect(RECT& rc, bool composition) {
     const int h = rc.bottom - rc.top;
     if (h <= 0 && w <= 0) return false;
     if (h > 160) return false;
+    // SearchHost 开始菜单常见假光标 {0,0,1,1}，不能当真
+    if (rc.left == 0 && rc.top == 0 && w <= 1 && h <= 1) return false;
     if (!composition && w > 120) rc.right = rc.left + 1;
     if (h <= 0) rc.bottom = rc.top + 16;
     if (rc.right <= rc.left) rc.right = rc.left + 1;
@@ -163,7 +165,17 @@ bool NormalizeCaretRect(RECT& rc, bool composition) {
 
 bool ReadSystemCaret(RECT& rc) {
     GUITHREADINFO info = {sizeof(info)};
-    if (!GetGUIThreadInfo(GetCurrentThreadId(), &info) || !info.hwndCaret) return false;
+    // 优先前台窗口线程：XAML 壳层里编辑会话线程不一定拥有插入符
+    DWORD tid = GetCurrentThreadId();
+    HWND fg = GetForegroundWindow();
+    if (fg) {
+        DWORD fgTid = GetWindowThreadProcessId(fg, nullptr);
+        if (fgTid) tid = fgTid;
+    }
+    if (!GetGUIThreadInfo(tid, &info) || !info.hwndCaret) {
+        if (tid == GetCurrentThreadId()) return false;
+        if (!GetGUIThreadInfo(GetCurrentThreadId(), &info) || !info.hwndCaret) return false;
+    }
     POINT tl = {info.rcCaret.left, info.rcCaret.top};
     POINT br = {info.rcCaret.right, info.rcCaret.bottom};
     ClientToScreen(info.hwndCaret, &tl);
@@ -235,6 +247,8 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* threadMgr, TfClientId clientI
         categories->RegisterGUID(GUID_DisplayAttributeInput, &inputAttributeAtom_);
     }
     CreateMessageWindow();
+    // 开始菜单等高 Band 宿主：在本进程建候选窗；普通程序仍走服务进程分层窗
+    hostCandidate_.Start(clientKey_, window_);
 
     langBar_ = new LangBarButton(this);
     ComPtr<ITfLangBarItemMgr> items;
@@ -265,6 +279,7 @@ STDMETHODIMP TextService::Deactivate() {
         langBar_ = nullptr;
     }
     UnadviseSinks();
+    hostCandidate_.Stop();
     DestroyMessageWindow();
     pipe_.Close();
     composition_.Reset();
@@ -335,6 +350,11 @@ void TextService::EndCompositionNow() {
 bool TextService::Request(Protocol::Fields request, Protocol::Fields& response, DWORD timeoutMs) {
     request.emplace_back("client", std::to_string(clientKey_));
     request.emplace_back("hwnd", std::to_string(reinterpret_cast<long long>(window_)));
+    // 壳层 / 高 Band：服务进程改走宿主共享内存候选，避免被开始菜单盖住
+    const DWORD band = HostCandidate::QueryProcessBand();
+    const bool hostRender = HostCandidate::IsShellHostProcess() || band > 1;
+    request.emplace_back("band", std::to_string(hostRender && band <= 1 ? 13 : band));
+    request.emplace_back("hostrender", hostRender ? "1" : "0");
     if (!pipe_.Request(request, response, timeoutMs)) return false;
     UpdateAscii(response);
     return true;
@@ -730,6 +750,17 @@ bool TextService::ReportCaret(TfEditCookie ec, ITfContext* context, const char* 
         }
     }
     if (!ok) ok = ReadSystemCaret(rc);
+    // 壳层偶发拿不到插入符：组字中仍给出落点，避免候选贴在 (0,0) 被盖住
+    if (!ok && composition) {
+        HWND fg = GetForegroundWindow();
+        RECT wr = {};
+        if (fg && GetWindowRect(fg, &wr) && wr.right > wr.left && wr.bottom > wr.top) {
+            const int x = wr.left + 32;
+            const int y = wr.top + (wr.bottom - wr.top) / 3;
+            rc = {x, y, x + 1, y + 20};
+            ok = true;
+        }
+    }
     if (!ok) return false;
 
     const char* sendReason = reason ? reason : "update";
@@ -839,6 +870,14 @@ LRESULT CALLBACK TextService::WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     auto* self = reinterpret_cast<TextService*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_MEIFENG_UPDATE) {
         if (self) self->OnServerUpdate();
+        return 0;
+    }
+    if (msg == WM_MEIFENG_HOST_CLICK) {
+        // 宿主 Band 候选窗点选：回到 STA 线程再走管道，避免与按键抢连接
+        if (self) {
+            Protocol::Fields resp;
+            self->Request({{"cmd", "click"}, {"index", std::to_string(static_cast<int>(wParam))}}, resp, 300);
+        }
         return 0;
     }
     if (msg == WM_TIMER && wParam == kFocusCaretTimerId) {

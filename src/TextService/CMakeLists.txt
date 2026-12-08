@@ -19,6 +19,7 @@ add_library(MeifengWubiTSF SHARED
     DllMain.cpp
     Register.cpp
     TextService.cpp
+    HostCandidate.cpp
     LangBarButton.cpp
     DisplayAttribute.cpp
     PipeClient.cpp

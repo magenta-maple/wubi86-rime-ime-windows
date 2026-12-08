@@ -121,6 +121,11 @@ public sealed class PipeServer : IDisposable
         {
             _clientWindows[client] = (nint)hwnd;
         }
+        // 开始菜单等壳层：候选改由宿主进程贴图（hostrender 或 band>1）
+        if (client != 0 && (req.GetValueOrDefault("hostrender") == "1" || Int(req, "band") > 1))
+            _ui.SetClientHostBand(client, Math.Max(Int(req, "band"), 2));
+        else if (client != 0 && req.ContainsKey("band"))
+            _ui.SetClientHostBand(client, Int(req, "band"));
         if (req.ContainsKey("cw")) _ui.SetCaret(Int(req, "cx"), Int(req, "cy"), Int(req, "cw"), Int(req, "cht"));
 
         switch (cmd)
@@ -142,6 +147,20 @@ public sealed class PipeServer : IDisposable
                     var (eaten, output) = _controller.HandleKey(client, key);
                     resp.Add(new("eaten", eaten ? "1" : "0"));
                     AppendOutput(resp, output);
+                }
+                finally
+                {
+                    Monitor.Exit(_controller.SyncRoot);
+                }
+                break;
+            }
+            case "click":
+            {
+                // 宿主 Band 候选窗点选
+                if (!Monitor.TryEnter(_controller.SyncRoot, 300)) break;
+                try
+                {
+                    _controller.ClickCandidate(Int(req, "index"));
                 }
                 finally
                 {

@@ -21,6 +21,8 @@ internal sealed class CandidateWindow : IDisposable
     private double _outsetPx;
     private List<Int32Rect> _hitRects = [];
     private Native.RECT _caret;
+    // 宿主 Band 路径没有本进程分层窗，单独记是否在显示
+    private bool _hostVisible;
 
     // 点击了第 index 个候选（页内序号）
     public event Action<int>? CandidateClicked;
@@ -35,20 +37,20 @@ internal sealed class CandidateWindow : IDisposable
         _popup.IsClickable = (x, y) => HitTest(x, y) >= 0;
     }
 
-    public bool Visible => _popup.Visible;
+    public bool Visible => _popup.Visible || _hostVisible;
 
     // 光标矩形（屏幕物理像素）变化时重新定位
     public void SetCaret(Native.RECT caret)
     {
         _caret = caret;
-        if (_popup.Visible && _bitmap != null) Place();
+        if ((_popup.Visible || _hostVisible) && _bitmap != null) Place();
     }
 
     public void Show(CandidatePage page)
     {
         var (_, scale) = Native.MonitorAt(_caret.Left, _caret.Bottom);
         var dark = SkinMedia.SystemIsDark;
-        var same = _popup.Visible
+        var same = (_popup.Visible || _hostVisible)
             && _bitmap != null
             && _page != null
             && _renderToken == _renderedToken
@@ -69,12 +71,14 @@ internal sealed class CandidateWindow : IDisposable
     public void Refresh()
     {
         _renderToken++;
-        if (_popup.Visible && _page != null) Show(_page);
+        if (Visible && _page != null) Show(_page);
     }
 
     public void Hide()
     {
         _popup.Hide();
+        if (_hostVisible || HostRenderBridge.Enabled) HostRenderBridge.Hide();
+        _hostVisible = false;
     }
 
     public void Dispose() => _popup.Dispose();
@@ -114,7 +118,19 @@ internal sealed class CandidateWindow : IDisposable
         }
         x = Math.Min(Math.Max(x, work.Left - _outsetPx), work.Right - w + _outsetPx);
         y = Math.Max(y, work.Top - _outsetPx);
-        _popup.Present(_bitmap, (int)Math.Round(x), (int)Math.Round(y));
+        var px = (int)Math.Round(x);
+        var py = (int)Math.Round(y);
+        // 开始菜单等 Band>1：位图交给宿主进程贴，本进程顶置窗盖不住壳层
+        if (HostRenderBridge.Enabled)
+        {
+            _popup.Hide();
+            HostRenderBridge.Present(_bitmap, px, py, _hitRects);
+            _hostVisible = true;
+            return;
+        }
+        if (_hostVisible) HostRenderBridge.Hide();
+        _hostVisible = false;
+        _popup.Present(_bitmap, px, py);
     }
 
     private static bool SamePage(CandidatePage a, CandidatePage b) =>

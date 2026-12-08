@@ -38,12 +38,24 @@ foreach ($platform in @("x64", "Win32")) {
 }
 
 if ($Register) {
-    # 先停掉旧服务进程，再注册两份 DLL
+    # 先停掉旧服务进程，再注册两份 DLL（必须管理员，否则 CLSID 仍指向 Program Files 旧版）
     Get-Process MeifengWubi -ErrorAction SilentlyContinue | Stop-Process -Force
-    & "$env:SystemRoot\System32\regsvr32.exe" /s (Join-Path $out "MeifengWubiTSF64.dll")
-    & "$env:SystemRoot\SysWOW64\regsvr32.exe" /s (Join-Path $out "MeifengWubiTSF32.dll")
+    $dll64 = Join-Path $out "MeifengWubiTSF64.dll"
+    $dll32 = Join-Path $out "MeifengWubiTSF32.dll"
+    & "$env:SystemRoot\System32\regsvr32.exe" /s $dll64
+    if ($LASTEXITCODE -ne 0) { throw "regsvr32 x64 失败（$LASTEXITCODE），请用管理员运行 build.ps1 -Register" }
+    & "$env:SystemRoot\SysWOW64\regsvr32.exe" /s $dll32
+    if ($LASTEXITCODE -ne 0) { throw "regsvr32 x86 失败（$LASTEXITCODE），请用管理员运行 build.ps1 -Register" }
+    $clsidPath = "HKLM:\SOFTWARE\Classes\CLSID\{55C8F83B-3F8E-46AF-BFED-5B224BB9381A}\InprocServer32"
+    $registered = (Get-ItemProperty $clsidPath)."(default)"
+    if ($registered -ne $dll64) {
+        Write-Warning "CLSID 仍指向：$registered"
+        Write-Warning "期望：$dll64"
+        throw "注册未生效：开始菜单仍会加载旧 TSF。请用管理员运行，或执行 out\install-to-program-files.bat"
+    }
     Start-Process (Join-Path $out "MeifengWubi.exe") -ArgumentList "--background"
-    Write-Host "已注册文本服务。到 设置 › 时间和语言 › 语言 › 中文 › 键盘 中添加「玫枫五笔」"
+    Write-Host "已注册文本服务 → $registered"
+    Write-Host "到 设置 › 时间和语言 › 语言 › 中文 › 键盘 中添加「玫枫五笔」"
 }
 
 # 4. 安装包（需要 Inno Setup 6）
