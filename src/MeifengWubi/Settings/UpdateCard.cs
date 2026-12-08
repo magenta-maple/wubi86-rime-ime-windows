@@ -147,7 +147,7 @@ internal sealed class UpdateCard
     {
         if (_manifest == null || _busy) return;
         var confirm = MessageBox.Show(
-            "更新时玫枫五笔会先退出，安装程序需要管理员权限。\n更新完成后会自动重新启动，正在使用输入法的程序可能需要注销一次。\n\n继续下载并安装吗？",
+            "更新需要管理员权限，随后玫枫五笔会退出以便替换程序文件。\n输入法组件还在资源管理器里，安装程序不会强行关掉桌面；装完后请重启或注销，新版本才会完全生效。\n\n继续下载并安装吗？",
             "安装更新",
             MessageBoxButton.OKCancel,
             MessageBoxImage.Question);
@@ -173,13 +173,13 @@ internal sealed class UpdateCard
 
             if (!UpdateInstaller.TryLaunchInstaller(file))
             {
-                UiKit.SetTone(_status, "无法启动安装程序，请手动下载安装包。", Tone.Error);
+                UiKit.SetTone(_status, "无法启动安装程序（未授权管理员或已取消），请手动运行安装包。", Tone.Error);
                 _install.IsEnabled = true;
                 _skip.IsEnabled = true;
                 _busy = false;
                 return;
             }
-            // 安装器会结束本进程并替换文件
+            // UAC 已通过、安装器已拉起：退出本进程，让出 exe；TSF 等重启再换
             App.QuitForUpdate();
         }
         catch (Exception e)

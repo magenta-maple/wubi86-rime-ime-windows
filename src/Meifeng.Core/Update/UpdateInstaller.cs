@@ -41,8 +41,9 @@ public static class UpdateInstaller
         }
     }
 
-    // 启动 Inno Setup 的静默安装。/CLOSEAPPLICATIONS 会关掉占用文件的程序，
-    // 安装脚本自己还会 taskkill 掉服务进程；调用后本进程应尽快退出。
+    // 启动 Inno：不关占用 TSF 的 explorer / 开始菜单（否则桌面会黑）。
+    // 服务进程由安装脚本 taskkill；TSF DLL 走 restartreplace，装完提示重启。
+    // Verb=runas 会等到 UAC 点完再返回，避免本进程先退出导致提权窗口闪没。
     public static bool TryLaunchInstaller(string file)
     {
         if (!File.Exists(file)) return false;
@@ -50,8 +51,9 @@ public static class UpdateInstaller
         {
             var psi = new ProcessStartInfo(file)
             {
-                UseShellExecute = true, // 需要走 ShellExecute 才能弹出 UAC
-                Arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS"
+                UseShellExecute = true,
+                Verb = "runas",
+                Arguments = "/SILENT /NORESTART /NOCLOSEAPPLICATIONS"
             };
             return Process.Start(psi) != null;
         }

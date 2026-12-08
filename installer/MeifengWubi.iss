@@ -32,8 +32,11 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
-; 文本服务 DLL 被各程序加载着，升级时可能要重启才能替换
-CloseApplications=yes
+; TSF 加载在 explorer / SearchHost 里：不要用 Restart Manager 关它们，否则桌面黑屏只剩鼠标
+; 旧版自动更新仍会传 /CLOSEAPPLICATIONS，过滤成只关锁着 MeifengWubi.exe 的进程
+; 服务进程由 PrepareToInstall 里 taskkill；DLL 用 restartreplace，占用时等重启再换
+CloseApplications=no
+CloseApplicationsFilter=MeifengWubi.exe
 RestartIfNeededByRun=no
 WizardStyle=modern
 ; 安装失败时把日志留在 %TEMP%\Setup Log*.txt，方便排查“拒绝访问”这类问题
